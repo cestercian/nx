@@ -6,7 +6,6 @@ import {
   workspaceDataDirectory,
   hashObject,
   getReadyCheckReadyWhen,
-  tsquery,
 } from '@nx/devkit/internal';
 import {
   AggregateCreateNodesError,
@@ -25,6 +24,10 @@ import { existsSync, readdirSync, readFileSync } from 'fs';
 import { getLockFileName } from '@nx/js';
 import type { StorybookConfig } from 'storybook/internal/types';
 import { addBuildAndWatchDepsTargets } from '@nx/js/internal';
+import {
+  getStorybookFramework as getStorybookFrameworkFromConfig,
+  normalizeStorybookPackageName,
+} from '../utils/framework';
 import {
   findStorybookAndBuildTargetsAndCompiler,
   storybookFilePatterns,
@@ -211,8 +214,8 @@ async function buildStorybookTargets(
   // If that fails, the framework might be inherited, so do a very heavyweight lookup
   // The slow path returns whatever the config holds, which for the common
   // `getAbsolutePath('@storybook/react-vite')` shape is a resolved path.
-  const storybookFramework = normalizePackageName(
-    (await getStorybookFramework(configFilePath, context)) ||
+  const storybookFramework = normalizeStorybookPackageName(
+    getStorybookFramework(configFilePath, context) ||
       (await getStorybookFullyResolvedFramework(configFilePath, context))
   );
 
@@ -444,70 +447,12 @@ function serveStaticTarget(
   return targetConfig;
 }
 
-async function getStorybookFramework(
+function getStorybookFramework(
   configFilePath: string,
   context: CreateNodesContext
-): Promise<string | undefined> {
+): string | undefined {
   const resolvedPath = join(context.workspaceRoot, configFilePath);
-  const mainTsJs = readFileSync(resolvedPath, 'utf-8');
-  const importDeclarations = tsquery.query(
-    mainTsJs,
-    'ImportDeclaration:has(ImportSpecifier:has([text="StorybookConfig"]))'
-  )?.[0];
-
-  if (!importDeclarations) {
-    return parseFrameworkName(mainTsJs);
-  }
-
-  const storybookConfigImportPackage = tsquery.query(
-    importDeclarations,
-    'StringLiteral'
-  )?.[0];
-
-  const frameworkPackage = stringLiteralValue(storybookConfigImportPackage);
-
-  if (frameworkPackage === '@storybook/core-common') {
-    return parseFrameworkName(mainTsJs);
-  }
-
-  return frameworkPackage;
-}
-
-function parseFrameworkName(mainTsJs: string) {
-  const frameworkPropertyAssignment = tsquery.query(
-    mainTsJs,
-    `PropertyAssignment:has(Identifier:has([text="framework"]))`
-  )?.[0];
-
-  if (!frameworkPropertyAssignment) {
-    return undefined;
-  }
-
-  const propertyAssignments = tsquery.query(
-    frameworkPropertyAssignment,
-    `PropertyAssignment:has(Identifier:has([text="name"]))`
-  );
-
-  const namePropertyAssignment = propertyAssignments?.find((expression) => {
-    return expression.getText().startsWith('name');
-  });
-
-  if (!namePropertyAssignment) {
-    const storybookConfigImportPackage = tsquery.query(
-      frameworkPropertyAssignment,
-      'StringLiteral'
-    )?.[0];
-    return stringLiteralValue(storybookConfigImportPackage);
-  }
-
-  return stringLiteralValue(
-    tsquery.query(namePropertyAssignment, `StringLiteral`)?.[0]
-  );
-}
-
-function stringLiteralValue(node: { getText(): string } | undefined) {
-  const value = node?.getText();
-  return value?.slice(1, -1);
+  return getStorybookFrameworkFromConfig(readFileSync(resolvedPath, 'utf-8'));
 }
 
 async function getStorybookFullyResolvedFramework(
@@ -654,23 +599,8 @@ function isVitestAddon(addon: unknown): boolean {
 
   return (
     typeof addonName === 'string' &&
-    normalizePackageName(addonName) === '@storybook/addon-vitest'
+    normalizeStorybookPackageName(addonName) === '@storybook/addon-vitest'
   );
-}
-
-// Addons and frameworks are both written either as a bare specifier or as a
-// resolved path, so compare on the trailing scope/name either way.
-function normalizePackageName(packageName: string): string;
-function normalizePackageName(
-  packageName: string | undefined
-): string | undefined;
-function normalizePackageName(packageName: string | undefined) {
-  return packageName
-    ?.replace(/\\/g, '/')
-    .split('/')
-    .filter(Boolean)
-    .slice(-2)
-    .join('/');
 }
 
 // Resolved from the project first so a runner declared in the project's own

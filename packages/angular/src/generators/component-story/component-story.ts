@@ -3,6 +3,7 @@ import { formatFiles, generateFiles, joinPathFragments } from '@nx/devkit';
 import { assertSupportedAngularVersion } from '../../utils/assert-supported-angular-version';
 import { getComponentProps } from '../utils/storybook-ast/storybook-inputs';
 import type { ComponentStoryGeneratorOptions } from './schema';
+import { storybookPackageForProject } from './storybook-framework';
 
 export async function componentStoryGenerator(
   tree: Tree,
@@ -34,6 +35,7 @@ export async function componentStoryGenerator(
     componentNameSimple: componentFileName.replace('.component', ''),
     interactionTests: options.interactionTests,
     props: props.filter((p) => typeof p.defaultValue !== 'undefined'),
+    storybookPackage: storybookPackageForProject(tree, projectPath),
     tmpl: '',
   });
 
