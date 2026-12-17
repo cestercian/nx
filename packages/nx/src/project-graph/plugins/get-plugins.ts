@@ -17,7 +17,7 @@ import {
   getLiveClientBerryEnv,
   withTrustedBerryBinFolders,
 } from '../../daemon/client/daemon-environment';
-import { daemonClient, isDaemonEnabled } from '../../daemon/client/client';
+import { daemonClient, isDaemonEnabled } from '../../daemon/client';
 import {
   capabilitiesOfNxPluginsReadFromCache,
   type NxPluginCapabilities,
@@ -25,6 +25,7 @@ import {
 
 import { isIsolationEnabled } from './isolation/enabled';
 import {
+  getRefusedSocketOperation,
   isPluginWorkerSocketRefusal,
   isPluginWorkerStartupFailure,
 } from './isolation/isolated-plugin';
@@ -33,6 +34,7 @@ import { isSandbox } from '../../utils/is-sandbox';
 import { isAiAgent } from '../../native';
 import { output } from '../../utils/output';
 import type { LoadedNxPlugin } from './loaded-nx-plugin';
+import type { CreateNodesHandoff } from './create-nodes-handoff';
 import {
   cleanupPluginTSTranspiler,
   pluginTranspilerIsRegistered,
@@ -42,7 +44,7 @@ import {
  * Stuff for specified NX Plugins.
  */
 let currentPluginsConfigurationHash: string;
-let cachedSeparatedPlugins: SeparatedPlugins;
+let cachedSeparatedPlugins: SeparatedPlugins | undefined;
 let pendingPluginsPromise: Promise<LoadedNxPlugin[]> | undefined;
 
 /** Workers aren't disposed here; the next load's `wantPlugins` sweeps the ones it no longer names. */
@@ -65,6 +67,31 @@ let pendingSeparatedPlugins:
 export interface SeparatedPlugins {
   specifiedPlugins: LoadedNxPlugin[];
   defaultPlugins: LoadedNxPlugin[];
+  /**
+   * The default plugins' createNodes calls made while resolving local plugins
+   * during this load, held for the graph build. Only the load's own callers
+   * get it; it is released by the next call for plugins.
+   */
+  defaultPluginsCreateNodes?: CreateNodesHandoff;
+}
+
+// Offered by a resolution pass, then attached to the load that ran it.
+let offeredHandoff: CreateNodesHandoff | undefined;
+// Attached to the last load's result and not yet released.
+let outstandingHandoff: CreateNodesHandoff | undefined;
+
+export function offerDefaultPluginsCreateNodes(
+  handoff: CreateNodesHandoff
+): void {
+  offeredHandoff?.release();
+  offeredHandoff = handoff;
+}
+
+function releaseHandoffs(): void {
+  offeredHandoff?.release();
+  offeredHandoff = undefined;
+  outstandingHandoff?.release();
+  outstandingHandoff = undefined;
 }
 
 /**
@@ -119,8 +146,8 @@ function loadNxPluginInProcess(
  * been told about the Nx socket root refuses the worker's socket, and failing
  * the whole command over that is worse than running the plugins here. The
  * fallback is narrow on purpose. It needs a failure to start or reach the
- * worker, plus either a detectable sandbox or the worker's own EPERM/EACCES
- * exit code under an AI agent — the second arm is what covers an agent whose
+ * worker, plus either a detectable sandbox or an EPERM/EACCES on the worker's
+ * socket under an AI agent. The second arm is what covers an agent whose
  * sandbox sets no variable `isSandbox()` reads. A plugin that loaded and then
  * threw is rethrown, because rerunning it in-process would bury its actual
  * error.
@@ -139,10 +166,10 @@ export const loadingMethod = async (
   try {
     return await loadIsolatedNxPlugin(plugin, root, index);
   } catch (e) {
-    // Proof, kept separate from policy. The errno the worker saw is what makes
-    // the message certain; whether that errno is also grounds for degrading is a
-    // different question, and conflating them made the warning assert a sandbox
-    // for agents the hint itself declines to name.
+    // Proof, kept separate from policy. The errno on the worker's socket is
+    // what makes the message certain; whether that errno is also grounds for
+    // degrading is a different question, and conflating them made the warning
+    // assert a sandbox for agents the hint itself declines to name.
     const provenRefusal = isPluginWorkerSocketRefusal(e);
     // An agent is required alongside the errno, so a refusal on an ordinary
     // workstation still surfaces rather than silently losing isolation.
@@ -165,14 +192,17 @@ export const loadingMethod = async (
         // title asserting a sandbox could sit above a body that deliberately
         // does not.
         title: provenRefusal
-          ? 'Nx was denied permission to create a plugin worker socket. Running plugins in the main process instead.'
+          ? 'Nx was denied permission to use a plugin worker socket. Running plugins in the main process instead.'
           : 'Could not start a plugin worker. Running plugins in the main process instead.',
         bodyLines: [
           'Plugins that expect isolation may misbehave, and this is slower than a worker.',
           // `certain` on the errno alone. Reaching here via `isSandbox()` proves
           // only that a worker died before it connected, which denied permission
           // explains but so does an OOM kill or a broken install.
-          ...sandboxSocketHint({ certain: provenRefusal }),
+          ...sandboxSocketHint({
+            certain: provenRefusal,
+            operation: getRefusedSocketOperation(e),
+          }),
         ],
       });
     }
@@ -189,10 +219,10 @@ export async function getPlugins(
   nxJson: NxJsonConfiguration,
   root = workspaceRoot
 ): Promise<LoadedNxPlugin[]> {
-  const { specifiedPlugins, defaultPlugins } = await getPluginsSeparated(
-    nxJson,
-    root
-  );
+  const { specifiedPlugins, defaultPlugins, defaultPluginsCreateNodes } =
+    await getPluginsSeparated(nxJson, root);
+  // No graph build follows here.
+  defaultPluginsCreateNodes?.release();
   return specifiedPlugins.concat(defaultPlugins);
 }
 
@@ -213,6 +243,9 @@ export async function getPluginsSeparated(
   const pluginsConfiguration = nxJson.plugins ?? [];
   const pluginsConfigurationHash = hashObject(pluginsConfiguration);
 
+  outstandingHandoff?.release();
+  outstandingHandoff = undefined;
+
   // If the plugins configuration has not changed, reuse the current plugins
   if (
     cachedSeparatedPlugins &&
@@ -232,7 +265,9 @@ export async function getPluginsSeparated(
   // or the `??=` below would serve the previous plugin set forever.
   forgetSpecifiedPlugins();
 
-  const loadPromise = (async (): Promise<SeparatedPlugins> => {
+  const load = async (): Promise<SeparatedPlugins> => {
+    offeredHandoff?.release();
+    offeredHandoff = undefined;
     const results = await Promise.allSettled([
       getOnlyDefaultPlugins(root),
       (pendingPluginsPromise ??= loadSpecifiedNxPlugins(
@@ -270,8 +305,16 @@ export async function getPluginsSeparated(
       currentPluginsConfigurationHash = pluginsConfigurationHash;
     }
 
-    return separatedPlugins;
-  })();
+    const handoff = offeredHandoff;
+    offeredHandoff = undefined;
+    if (!handoff) {
+      return separatedPlugins;
+    }
+    outstandingHandoff?.release();
+    outstandingHandoff = handoff;
+    return { ...separatedPlugins, defaultPluginsCreateNodes: handoff };
+  };
+  const loadPromise = load();
 
   pendingSeparatedPlugins = {
     hash: pluginsConfigurationHash,
@@ -293,7 +336,7 @@ export async function getPluginsSeparated(
  * Stuff for default NX Plugins.
  */
 
-let loadedDefaultPlugins: LoadedNxPlugin[];
+let loadedDefaultPlugins: LoadedNxPlugin[] | undefined;
 let loadedDefaultPluginsHash: string;
 let pendingDefaultPluginPromise: Promise<LoadedNxPlugin[]> | undefined;
 
@@ -345,6 +388,7 @@ export function cleanupPlugins() {
   loadedDefaultPlugins = undefined;
   pendingDefaultPluginPromise = undefined;
   cachedSeparatedPlugins = undefined;
+  releaseHandoffs();
   // Drop the in-flight load too: clearing the marker flips its commit gate to
   // false, so a load resolving after teardown can't repopulate the torn-down cache.
   pendingSeparatedPlugins = undefined;

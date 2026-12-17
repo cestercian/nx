@@ -84,6 +84,25 @@ describe('componentStory generator', () => {
       projectPath: `${libName}`,
     });
 
-    expect(tree.read(storyFile).toString()).toMatchSnapshot();
+    expect(tree.read(storyFile)?.toString()).toMatchSnapshot();
+  });
+
+  it('should import from @storybook/angular-vite when the storybook config uses it', async () => {
+    tree.write(
+      `${libName}/.storybook/main.ts`,
+      `const config = { framework: { name: '@storybook/angular-vite' } };`
+    );
+
+    await componentStoryGenerator(tree, {
+      componentFileName: 'test-button.component',
+      componentName: 'TestButtonComponent',
+      componentPath: `src/lib/test-button`,
+      projectPath: `${libName}`,
+      skipFormat: true,
+    });
+
+    expect(tree.read(storyFile, 'utf-8')).toContain(
+      `import type { Meta, StoryObj } from '@storybook/angular-vite';`
+    );
   });
 });

@@ -128,6 +128,10 @@ vi.doMock(workspaceContextPath, async () => {
       'multiGlobWithWorkspaceContext',
       () => Promise.resolve([])
     ),
+    globPluginFilesWithWorkspaceContext: guarded(
+      'globPluginFilesWithWorkspaceContext',
+      (plugins: unknown[]) => Promise.resolve(plugins.map(() => []))
+    ),
     hashWithWorkspaceContext: guarded('hashWithWorkspaceContext', () =>
       Promise.resolve('0')
     ),
@@ -163,6 +167,13 @@ vi.doMock(workspaceContextPath, async () => {
     getFilesInDirectoryUsingContext: guarded(
       'getFilesInDirectoryUsingContext',
       () => Promise.resolve([])
+    ),
+    expandFilesInputUsingContext: guarded('expandFilesInputUsingContext', () =>
+      Promise.resolve([])
+    ),
+    expandFilesInputUsingContextSync: guarded(
+      'expandFilesInputUsingContextSync',
+      () => []
     ),
     updateContextWithChangedFiles: realFn('updateContextWithChangedFiles'),
     trackedFilesInContext: guarded('trackedFilesInContext', () => []),

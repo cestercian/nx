@@ -3,6 +3,7 @@ import chalk from 'chalk';
 
 import {
   CreateWorkspaceOptions,
+  removedAgents,
   supportedAgents,
 } from '../src/create-workspace-options';
 import {
@@ -316,7 +317,7 @@ export const commandsObject: yargs.Argv<Arguments> = yargs
           .option('aiAgents', {
             describe: chalk.dim`List of AI agents to configure. Use "none" to skip.`,
             type: 'array',
-            choices: [...supportedAgents, 'none'],
+            choices: [...supportedAgents, ...removedAgents, 'none'],
           })
           .option('template', {
             describe: chalk.dim`GitHub template repository to use. Available templates: nrwl/empty-template, nrwl/react-template, nrwl/angular-template, nrwl/typescript-template`,
@@ -453,6 +454,7 @@ async function main(parsedArgs: yargs.Arguments<Arguments>) {
       template: chosenTemplate ?? '',
       preset: chosenPreset ?? '',
       connectUrl: workspaceInfo.connectUrl ?? '',
+      nxCloudLoginRequired: workspaceInfo.nxCloudLoginRequired,
       nodeVersion: process.versions.node,
       packageManager: packageManager ?? '',
       aiAgent: aiMode,
@@ -467,6 +469,7 @@ async function main(parsedArgs: yargs.Arguments<Arguments>) {
       template: chosenTemplate,
       preset: chosenPreset,
       nxCloudConnectUrl: workspaceInfo.connectUrl,
+      nxCloudError: workspaceInfo.nxCloudError,
     });
     writeAiOutput(successResult);
   } else if (parsedArgs.nxCloud && workspaceInfo.nxCloudInfo) {
@@ -1259,23 +1262,8 @@ async function determineReactOptions(
             label: 'SASS(.scss)       [ https://sass-lang.com   ]',
           },
           {
-            value: 'less',
-            label: 'LESS              [ https://lesscss.org     ]',
-          },
-          {
-            value: 'styled-components',
-            label:
-              'styled-components [ https://styled-components.com            ]',
-          },
-          {
-            value: '@emotion/styled',
-            label:
-              'emotion           [ https://emotion.sh                       ]',
-          },
-          {
-            value: 'styled-jsx',
-            label:
-              'styled-jsx        [ https://www.npmjs.com/package/styled-jsx ]',
+            value: 'none',
+            label: 'None',
           },
         ],
         initial: 'css',
@@ -1379,10 +1367,6 @@ async function determineVueOptions(
           {
             value: 'scss',
             label: 'SASS(.scss)       [ https://sass-lang.com   ]',
-          },
-          {
-            value: 'less',
-            label: 'LESS              [ https://lesscss.org     ]',
           },
           { value: 'none', label: 'None' },
         ],
@@ -1508,6 +1492,10 @@ async function determineAngularOptions(
             label: 'SASS(.scss)       [ https://sass-lang.com   ]',
           },
           {
+            value: 'sass',
+            label: 'SASS(.sass)       [ https://sass-lang.com   ]',
+          },
+          {
             value: 'less',
             label: 'LESS              [ https://lesscss.org     ]',
           },
@@ -1603,7 +1591,7 @@ async function determineNodeOptions(
   let preset: Preset;
   let appName: string;
   let framework: 'express' | 'fastify' | 'koa' | 'nest' | 'none';
-  let bundler = parsedArgs.bundler;
+  let bundler: NodeArguments['bundler'] | undefined = parsedArgs.bundler;
   let docker: boolean;
   let linter: undefined | Linter;
   let unitTestRunner: undefined | 'none' | 'jest' | 'vitest' = undefined;

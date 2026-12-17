@@ -7,6 +7,7 @@ pub mod logger;
 mod machine_id;
 pub mod metadata;
 pub mod plugins;
+pub mod profiler;
 pub mod project_graph;
 pub mod tasks;
 #[cfg(test)]
@@ -19,7 +20,12 @@ pub mod workspace;
 
 mod config;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod daemon;
+pub mod daemon_environment;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod db;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ipc;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod metrics;
 #[cfg(not(target_arch = "wasm32"))]
